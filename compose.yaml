@@ -1,0 +1,116 @@
+x-postgres-user: &pg-user ${POSTGRES_USER:-social}
+x-postgres-password: &pg-password ${POSTGRES_PASSWORD:-social-demo}
+x-postgres-db: &pg-db ${POSTGRES_DB:-social_db}
+x-database: &database
+  DATABASE_URL: postgresql+psycopg://
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGDATABASE: *pg-db
+  PGUSER: *pg-user
+  PGPASSWORD: *pg-password
+
+x-amqp: &amqp "${RABBITMQ_URL:-amqp://${RABBITMQ_USER:-social}:${RABBITMQ_PASSWORD:-social-demo}@rabbitmq:5672/}"
+x-jwt: &jwt ${JWT_SECRET_KEY:-social-network-local-lab5-demo-key}
+x-health: &health
+  interval: 5s
+  timeout: 4s
+  retries: 20
+  start_period: 5s
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: *pg-db
+      POSTGRES_USER: *pg-user
+      POSTGRES_PASSWORD: *pg-password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+
+  migrate:
+    build: {context: ., target: migrate}
+    environment: *database
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-social}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-social-demo}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      <<: *health
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      timeout: 10s
+
+  grpc:
+    build: {context: ., target: grpc}
+    environment: *database
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import grpc; grpc.channel_ready_future(grpc.insecure_channel('127.0.0.1:50051')).result(timeout=2)"]
+
+  notifier:
+    build: {context: ., target: notifier}
+    environment:
+      RABBITMQ_URL: *amqp
+      JWT_SECRET_KEY: *jwt
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/healthz', timeout=2).close()"]
+
+  api:
+    build: {context: ., target: api}
+    environment:
+      <<: *database
+      GRPC_RECOMMENDER_ADDRESS: grpc:50051
+      RABBITMQ_URL: *amqp
+      JWT_SECRET_KEY: *jwt
+    depends_on:
+      grpc: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()"]
+
+  nginx:
+    image: nginx:1.27-alpine
+    environment:
+      API_UPSTREAM: api:8000
+      NOTIFIER_UPSTREAM: notifier:8001
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./nginx/static:/usr/share/nginx/static:ro
+    depends_on:
+      api: {condition: service_healthy, restart: true}
+      notifier: {condition: service_healthy, restart: true}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/static/index.html"]
+
+  client:
+    build: {context: ., target: client}
+    environment:
+      API_URL: http://nginx
+      WS_URL: ws://nginx/ws
+      DEMO_USERNAME: ${DEMO_USERNAME:-lab_listener}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-listener-demo-5}
+    depends_on:
+      nginx: {condition: service_healthy}
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  rabbitmq_data:

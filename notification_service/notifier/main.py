@@ -1,4 +1,5 @@
 import asyncio
+from http import HTTPStatus
 from urllib.parse import parse_qs, urlparse
 
 import jwt
@@ -30,10 +31,15 @@ async def handler(websocket):
         print(f"[Notifier] Клиент отключился: user_id={user_id}", flush=True)
 
 
+def healthcheck(connection, request):
+    if request.path == "/healthz":
+        return connection.respond(HTTPStatus.OK, "ok\n")
+
+
 async def main():
     connection = await start_consumer(manager)
     print("[Notifier] Подключено к RabbitMQ, ожидание событий", flush=True)
-    async with serve(handler, "0.0.0.0", 8001):
+    async with serve(handler, "0.0.0.0", 8001, process_request=healthcheck):
         try:
             await asyncio.Future()  # работать бесконечно
         finally:

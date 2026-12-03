@@ -6,3 +6,4 @@
 /venv/
 *pycache*/
 *.pyc
+/lab5-defense.md
