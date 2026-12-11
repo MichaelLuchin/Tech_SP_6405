@@ -83,10 +83,23 @@ services:
       <<: *health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()"]
 
+  api2:
+    build: { context: ., target: api}
+    environment:
+      <<: *database
+      GRPC_RECOMMENDER_ADDRESS: grpc:50051
+      RABBITMQ_URL: *amqp
+      JWT_SECRET_KEY: *jwt
+    depends_on:
+      grpc: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test: [ "CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()" ]
+
   nginx:
     image: nginx:1.27-alpine
     environment:
-      API_UPSTREAM: api:8000
       NOTIFIER_UPSTREAM: notifier:8001
     ports:
       - "127.0.0.1:${HTTP_PORT:-8080}:80"
@@ -95,6 +108,7 @@ services:
       - ./nginx/static:/usr/share/nginx/static:ro
     depends_on:
       api: {condition: service_healthy, restart: true}
+      api2: {condition: service_healthy, restart: true}
       notifier: {condition: service_healthy, restart: true}
     healthcheck:
       <<: *health
